@@ -26,11 +26,10 @@ public class TransactionService {
     public PurchaseTransaction storeTransaction(TransactionRequest request) {
         BigDecimal roundedAmount = request.amountUsd().setScale(2, RoundingMode.HALF_UP);
 
-        PurchaseTransaction transaction = PurchaseTransaction.builder()
-                .description(request.description())
-                .transactionDate(request.transactionDate())
-                .amountUsd(roundedAmount)
-                .build();
+        PurchaseTransaction transaction = new PurchaseTransaction();
+        transaction.setDescription(request.description());
+        transaction.setTransactionDate(request.transactionDate());
+        transaction.setAmountUsd(roundedAmount);
 
         return repository.save(transaction);
     }
