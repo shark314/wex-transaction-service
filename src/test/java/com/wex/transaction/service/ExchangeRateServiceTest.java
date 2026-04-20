@@ -1,79 +1,110 @@
 package com.wex.transaction.service;
 
+import com.wex.transaction.dto.TreasuryApiResponse;
 import com.wex.transaction.exception.CurrencyConversionException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
-import org.springframework.test.web.client.MockRestServiceServer;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-@SpringBootTest
+@ExtendWith(MockitoExtension.class)
 class ExchangeRateServiceTest {
 
-    @Autowired
+    @Mock
     private RestTemplate restTemplate;
 
-    @Autowired
     private ExchangeRateService exchangeRateService;
-
-    private MockRestServiceServer mockServer;
 
     @BeforeEach
     void setUp() {
-        mockServer = MockRestServiceServer.createServer(restTemplate);
+        exchangeRateService = new ExchangeRateService(restTemplate, "https://treasury.example/rates");
     }
 
     @Test
-    void testGetExchangeRate_Success() {
+    void getExchangeRateReturnsTheMostRecentMatchingRate() {
         LocalDate purchaseDate = LocalDate.of(2023, 10, 15);
-        String mockResponse = """
-            {
-                "data": [
-                    {
-                        "record_date": "2023-09-30",
-                        "country_currency_desc": "Canada-Dollar",
-                        "exchange_rate": "1.352"
-                    }
-                ]
-            }
-            """;
+        TreasuryApiResponse response = new TreasuryApiResponse(List.of(
+                new TreasuryApiResponse.ExchangeRateData("2023-09-30", new BigDecimal("1.352"), "Canada-Dollar")
+        ));
 
-        // Mocks the RestTemplate so it doesn't actually hit the external internet during testing
-        mockServer.expect(method(HttpMethod.GET))
-                .andRespond(withSuccess(mockResponse, MediaType.APPLICATION_JSON));
+        when(restTemplate.getForObject(org.mockito.ArgumentMatchers.anyString(), eq(TreasuryApiResponse.class)))
+                .thenReturn(response);
 
         BigDecimal rate = exchangeRateService.getExchangeRate(purchaseDate, "Canada-Dollar");
 
         assertEquals(new BigDecimal("1.352"), rate);
-        mockServer.verify();
+
+        ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(restTemplate).getForObject(urlCaptor.capture(), eq(TreasuryApiResponse.class));
+        String requestedUrl = urlCaptor.getValue();
+
+        org.junit.jupiter.api.Assertions.assertAll(
+                () -> org.junit.jupiter.api.Assertions.assertTrue(requestedUrl.startsWith("https://treasury.example/rates")),
+                () -> org.junit.jupiter.api.Assertions.assertTrue(requestedUrl.contains("filter=country_currency_desc:eq:Canada-Dollar")),
+                () -> org.junit.jupiter.api.Assertions.assertTrue(requestedUrl.contains("record_date:lte:2023-10-15")),
+                () -> org.junit.jupiter.api.Assertions.assertTrue(requestedUrl.contains("record_date:gte:2023-04-15")),
+                () -> org.junit.jupiter.api.Assertions.assertTrue(requestedUrl.contains("sort=-record_date")),
+                () -> org.junit.jupiter.api.Assertions.assertTrue(
+                        requestedUrl.contains("page%5Bsize%5D=1") || requestedUrl.contains("page[size]=1")
+                )
+        );
     }
 
     @Test
-    void testGetExchangeRate_NoDataWithin6Months_ThrowsException() {
+    void getExchangeRateThrowsWhenNoRateExistsWithinSixMonths() {
         LocalDate purchaseDate = LocalDate.of(2023, 10, 15);
-        
-        // Simulating the Treasury API returning an empty data array
-        String mockResponse = "{\"data\": []}";
 
-        mockServer.expect(method(HttpMethod.GET))
-                .andRespond(withSuccess(mockResponse, MediaType.APPLICATION_JSON));
+        when(restTemplate.getForObject(org.mockito.ArgumentMatchers.anyString(), eq(TreasuryApiResponse.class)))
+                .thenReturn(new TreasuryApiResponse(List.of()));
 
-        // Verifying that the 6-month rule throws the proper custom exception
-        CurrencyConversionException ex = assertThrows(CurrencyConversionException.class, 
-            () -> exchangeRateService.getExchangeRate(purchaseDate, "Canada-Dollar"));
+        CurrencyConversionException ex = assertThrows(
+                CurrencyConversionException.class,
+                () -> exchangeRateService.getExchangeRate(purchaseDate, "Canada-Dollar")
+        );
 
         assertEquals("The purchase cannot be converted to the target currency. No exchange rate available for 'Canada-Dollar' within 6 months prior to 2023-10-15.", ex.getMessage());
-        mockServer.verify();
+    }
+
+    @Test
+    void getExchangeRateThrowsWhenResponseIsNull() {
+        when(restTemplate.getForObject(org.mockito.ArgumentMatchers.anyString(), eq(TreasuryApiResponse.class)))
+                .thenReturn(null);
+
+        CurrencyConversionException ex = assertThrows(
+                CurrencyConversionException.class,
+                () -> exchangeRateService.getExchangeRate(LocalDate.of(2023, 10, 15), "Canada-Dollar")
+        );
+
+        assertEquals("The purchase cannot be converted to the target currency. No exchange rate available for 'Canada-Dollar' within 6 months prior to 2023-10-15.", ex.getMessage());
+    }
+
+    @Test
+    void getExchangeRateWrapsUnexpectedRestClientFailures() {
+        RuntimeException cause = new RuntimeException("timeout");
+
+        when(restTemplate.getForObject(org.mockito.ArgumentMatchers.anyString(), eq(TreasuryApiResponse.class)))
+                .thenThrow(cause);
+
+        CurrencyConversionException ex = assertThrows(
+                CurrencyConversionException.class,
+                () -> exchangeRateService.getExchangeRate(LocalDate.of(2023, 10, 15), "Canada-Dollar")
+        );
+
+        assertEquals("Failed to reach the Treasury Exchange API.", ex.getMessage());
+        assertInstanceOf(RuntimeException.class, ex.getCause());
     }
 }
