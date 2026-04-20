@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: wex-transaction-service
+  datasource:
+    url: jdbc:h2:mem:wexdb
+    driverClassName: org.h2.Driver
+    username: sa
+    password: 
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: update
+  h2:
+    console:
+      enabled: true
+
+treasury:
+  api:
+    url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange
